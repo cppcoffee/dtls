@@ -6,6 +6,8 @@ package dtls
 import (
 	"testing"
 
+	"github.com/pion/dtls/v3/pkg/protocol/handshake"
+	"github.com/pion/dtls/v3/pkg/protocol/recordlayer"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -167,7 +169,44 @@ func TestFragmentBuffer_Overflow(t *testing.T) {
 	assert.NoError(t, err)
 
 	// Allocate a buffer that exceeds cache size
-	largeBuffer := make([]byte, fragmentBufferMaxSize)
+	largeBuffer := make([]byte, fragmentBufferMaxSize+recordlayer.FixedHeaderSize+handshake.HeaderLength)
+	// Set ContentType to Handshake
+	largeBuffer[0] = 0x16
+	// Set Version to 1.2
+	largeBuffer[1] = 0xfe
+	largeBuffer[2] = 0xfd
+	// Set Epoch to 0
+	largeBuffer[3] = 0x00
+	largeBuffer[4] = 0x00
+	// Set SequenceNumber to 0
+	// ...
+	// Set Length to rest of buffer
+	// We just set it to max uint16 because the buffer is larger than that,
+	// but push doesn't validate record layer length against buffer length.
+	length := uint16(0xFFFF)
+	largeBuffer[11] = byte(length >> 8)
+	largeBuffer[12] = byte(length)
+
+	// Handshake Header
+	// Type ClientHello (1)
+	largeBuffer[13] = 0x01
+	// Length (2MB)
+	hLength := uint32(fragmentBufferMaxSize)
+	largeBuffer[14] = byte(hLength >> 16)
+	largeBuffer[15] = byte(hLength >> 8)
+	largeBuffer[16] = byte(hLength)
+	// MessageSequence (1)
+	largeBuffer[17] = 0x00
+	largeBuffer[18] = 0x01
+	// FragmentOffset (0)
+	largeBuffer[19] = 0x00
+	largeBuffer[20] = 0x00
+	largeBuffer[21] = 0x00
+	// FragmentLength (2MB)
+	largeBuffer[22] = byte(hLength >> 16)
+	largeBuffer[23] = byte(hLength >> 8)
+	largeBuffer[24] = byte(hLength)
+
 	_, _, err = fragmentBuffer.push(largeBuffer)
 	assert.ErrorIs(t, err, errFragmentBufferOverflow, "Pushing a large buffer should return an overflow error")
 }
