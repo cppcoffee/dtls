@@ -50,10 +50,6 @@ func (f *fragmentBuffer) size() int {
 // when it returns true it means the fragmentBuffer has inserted and the buffer shouldn't be handled
 // when an error returns it is fatal, and the DTLS connection should be stopped.
 func (f *fragmentBuffer) push(buf []byte) (isHandshake, isRetransmit bool, err error) { //nolint:cyclop
-	if f.size()+len(buf) >= fragmentBufferMaxSize || f.totalFragmentCount >= fragmentBufferMaxCount {
-		return false, false, errFragmentBufferOverflow
-	}
-
 	recordLayerHeader := recordlayer.Header{}
 	if err := recordLayerHeader.Unmarshal(buf); err != nil {
 		return false, false, err
@@ -97,6 +93,16 @@ func (f *fragmentBuffer) push(buf []byte) (isHandshake, isRetransmit bool, err e
 		frag.recordLayerHeader = recordLayerHeader
 
 		if _, ok = messageFragments.fragmentByOffset[frag.handshakeHeader.FragmentOffset]; !ok {
+			// Check if we have space
+			if f.totalBufferSize+int(frag.handshakeHeader.FragmentLength) > fragmentBufferMaxSize || f.totalFragmentCount+1 > fragmentBufferMaxCount {
+				// Attempt to evict if we are full
+				for f.totalBufferSize+int(frag.handshakeHeader.FragmentLength) > fragmentBufferMaxSize || f.totalFragmentCount+1 > fragmentBufferMaxCount {
+					if !f.popFromEnd(frag.handshakeHeader.MessageSequence) {
+						return false, false, errFragmentBufferOverflow
+					}
+				}
+			}
+
 			messageFragments.fragmentByOffset[frag.handshakeHeader.FragmentOffset] = frag
 			messageFragments.fragmentsLength += frag.handshakeHeader.FragmentLength
 			f.totalBufferSize += int(frag.handshakeHeader.FragmentLength)
@@ -106,6 +112,29 @@ func (f *fragmentBuffer) push(buf []byte) (isHandshake, isRetransmit bool, err e
 	}
 
 	return true, isRetransmit, nil
+}
+
+func (f *fragmentBuffer) popFromEnd(limitSeq uint16) bool {
+	var maxSeq uint16
+	var found bool
+
+	for seq := range f.cache {
+		if !found || seq > maxSeq {
+			maxSeq = seq
+			found = true
+		}
+	}
+
+	if !found || maxSeq <= limitSeq {
+		return false
+	}
+
+	frags := f.cache[maxSeq]
+	f.totalBufferSize -= int(frags.fragmentsLength)
+	f.totalFragmentCount -= len(frags.fragmentByOffset)
+	delete(f.cache, maxSeq)
+
+	return true
 }
 
 func (f *fragmentBuffer) pop() (content []byte, epoch uint16) {
