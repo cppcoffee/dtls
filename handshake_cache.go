@@ -137,9 +137,18 @@ func (h *handshakeCache) fullPullMap(
 
 // pullAndMerge calls pull and then merges the results, ignoring any null entries.
 func (h *handshakeCache) pullAndMerge(rules ...handshakeCachePullRule) []byte {
-	merged := []byte{}
+	pulled := h.pull(rules...)
+	mergedLen := 0
 
-	for _, p := range h.pull(rules...) {
+	for _, p := range pulled {
+		if p != nil {
+			mergedLen += len(p.data)
+		}
+	}
+
+	merged := make([]byte, 0, mergedLen)
+
+	for _, p := range pulled {
 		if p != nil {
 			merged = append(merged, p.data...)
 		}
@@ -151,8 +160,6 @@ func (h *handshakeCache) pullAndMerge(rules ...handshakeCachePullRule) []byte {
 // sessionHash returns the session hash for Extended Master Secret support
 // https://tools.ietf.org/html/draft-ietf-tls-session-hash-06#section-4
 func (h *handshakeCache) sessionHash(hf prf.HashFunc, epoch uint16, additional ...[]byte) ([]byte, error) {
-	merged := []byte{}
-
 	// Order defined by https://tools.ietf.org/html/rfc5246#section-7.3
 	handshakeBuffer := h.pull(
 		handshakeCachePullRule{handshake.TypeClientHello, epoch, true, false},
@@ -165,20 +172,20 @@ func (h *handshakeCache) sessionHash(hf prf.HashFunc, epoch uint16, additional .
 		handshakeCachePullRule{handshake.TypeClientKeyExchange, epoch, true, false},
 	)
 
+	hash := hf()
 	for _, p := range handshakeBuffer {
 		if p == nil {
 			continue
 		}
 
-		merged = append(merged, p.data...)
+		if _, err := hash.Write(p.data); err != nil {
+			return nil, err
+		}
 	}
 	for _, a := range additional {
-		merged = append(merged, a...)
-	}
-
-	hash := hf()
-	if _, err := hash.Write(merged); err != nil {
-		return []byte{}, err
+		if _, err := hash.Write(a); err != nil {
+			return nil, err
+		}
 	}
 
 	return hash.Sum(nil), nil
